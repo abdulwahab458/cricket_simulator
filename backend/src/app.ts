@@ -1,15 +1,9 @@
 import cors from "cors";
 import express, { type ErrorRequestHandler } from "express";
-
-class HttpError extends Error {
-  constructor(
-    message: string,
-    readonly statusCode: number,
-  ) {
-    super(message);
-    this.name = "HttpError";
-  }
-}
+import { ZodError } from "zod";
+import authRouter from "./modules/auth/auth.routes.js";
+import adminRouter from "./modules/auth/admin.routes.js";
+import { HttpError } from "./utils/http-error.js";
 
 const app = express();
 
@@ -20,11 +14,22 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
+app.use("/api/auth", authRouter);
+app.use("/api", adminRouter);
+
 app.use((_req, _res, next) => {
   next(new HttpError("Not found", 404));
 });
 
 const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
+  if (error instanceof ZodError) {
+    res.status(400).json({
+      status: "error",
+      message: "Validation failed",
+      issues: error.issues,
+    });
+    return;
+  }
   if (error instanceof HttpError) {
     res.status(error.statusCode).json({ status: "error", message: error.message });
     return;
