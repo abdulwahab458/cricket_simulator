@@ -3,6 +3,8 @@ import express, { type ErrorRequestHandler } from "express";
 import { ZodError } from "zod";
 import authRouter from "./modules/auth/auth.routes.js";
 import adminRouter from "./modules/auth/admin.routes.js";
+import matchesRouter from "./modules/matches/matches.routes.js";
+import simulationRouter from "./modules/simulator/simulation.routes.js";
 import { HttpError } from "./utils/http-error.js";
 
 const app = express();
@@ -15,6 +17,8 @@ app.get("/api/health", (_req, res) => {
 });
 
 app.use("/api/auth", authRouter);
+app.use("/api/matches", matchesRouter);
+app.use("/api/matches", simulationRouter);
 app.use("/api", adminRouter);
 
 app.use((_req, _res, next) => {

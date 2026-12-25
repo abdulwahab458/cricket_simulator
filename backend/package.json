@@ -8,8 +8,10 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/modules/simulator/simulation.rules.test.ts src/modules/simulator/simulation.engine.test.ts src/modules/simulator/simulation.controls.test.ts src/modules/simulator/simulation.loop.test.ts src/modules/simulator/simulation.routes.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
+    "db:seed": "prisma db seed",
     "db:studio": "prisma studio"
   },
   "dependencies": {
