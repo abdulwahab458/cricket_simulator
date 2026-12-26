@@ -1,5 +1,5 @@
 import cors from "cors";
-import express, { type ErrorRequestHandler } from "express";
+import express, { type ErrorRequestHandler, type Router } from "express";
 import { ZodError } from "zod";
 import authRouter from "./modules/auth/auth.routes.js";
 import adminRouter from "./modules/auth/admin.routes.js";
@@ -7,42 +7,48 @@ import matchesRouter from "./modules/matches/matches.routes.js";
 import simulationRouter from "./modules/simulator/simulation.routes.js";
 import { HttpError } from "./utils/http-error.js";
 
-const app = express();
+export function createApp(matchesRoutes: Router = matchesRouter) {
+  const app = express();
 
-app.use(cors());
-app.use(express.json());
+  app.use(cors());
+  app.use(express.json());
 
-app.get("/api/health", (_req, res) => {
-  res.json({ status: "ok" });
-});
+  app.get("/api/health", (_req, res) => {
+    res.json({ status: "ok" });
+  });
 
-app.use("/api/auth", authRouter);
-app.use("/api/matches", matchesRouter);
-app.use("/api/matches", simulationRouter);
-app.use("/api", adminRouter);
+  app.use("/api/auth", authRouter);
+  app.use("/api/matches", matchesRoutes);
+  app.use("/api/matches", simulationRouter);
+  app.use("/api", adminRouter);
 
-app.use((_req, _res, next) => {
-  next(new HttpError("Not found", 404));
-});
+  app.use((_req, _res, next) => {
+    next(new HttpError("Not found", 404));
+  });
 
-const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
-  if (error instanceof ZodError) {
-    res.status(400).json({
-      status: "error",
-      message: "Validation failed",
-      issues: error.issues,
-    });
-    return;
-  }
-  if (error instanceof HttpError) {
-    res.status(error.statusCode).json({ status: "error", message: error.message });
-    return;
-  }
+  const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, _next) => {
+    if (error instanceof ZodError) {
+      res.status(400).json({
+        status: "error",
+        message: "Validation failed",
+        issues: error.issues,
+      });
+      return;
+    }
+    if (error instanceof HttpError) {
+      res.status(error.statusCode).json({ status: "error", message: error.message });
+      return;
+    }
 
-  console.error("Unhandled request error:", error);
-  res.status(500).json({ status: "error", message: "Internal server error" });
-};
+    console.error("Unhandled request error:", error);
+    res.status(500).json({ status: "error", message: "Internal server error" });
+  };
 
-app.use(errorHandler);
+  app.use(errorHandler);
+
+  return app;
+}
+
+const app = createApp();
 
 export default app;

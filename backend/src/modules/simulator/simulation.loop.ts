@@ -17,6 +17,10 @@ export class SimulationLoop {
   private timer: TimerHandle | undefined;
   private inFlight: Promise<void> | undefined;
 
+  get isEnabled(): boolean {
+    return this.enabled;
+  }
+
   constructor(
     private readonly deliver: () => Promise<unknown>,
     private readonly intervalMs = SIMULATION_INTERVAL_MS,

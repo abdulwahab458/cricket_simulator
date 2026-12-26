@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Prisma } from "../../generated/prisma/client.js";
+import { executeSimulationAction } from "./simulation.controller.js";
 import { changeSimulationStatusWithinTransaction } from "./simulation.controls.js";
+import { SimulationLoop } from "./simulation.loop.js";
 
 test("restart creates a reversed fresh cycle and preserves the global sequence", async () => {
   const inningsUpdates: Array<Record<string, unknown>> = [];
@@ -107,4 +109,78 @@ test("restart creates a reversed fresh cycle and preserves the global sequence",
     currentCycleNumber: 5,
     currentInningsNumber: 1,
   });
+});
+
+test("restart waits for an in-flight delivery before changing the cycle", async () => {
+  let releaseDelivery!: () => void;
+  let signalDeliveryStarted!: () => void;
+  const deliveryGate = new Promise<void>((resolve) => {
+    releaseDelivery = resolve;
+  });
+  const deliveryStarted = new Promise<void>((resolve) => {
+    signalDeliveryStarted = resolve;
+  });
+  const loop = new SimulationLoop(async () => {
+    signalDeliveryStarted();
+    await deliveryGate;
+  }, 100000);
+  loop.start();
+  await deliveryStarted;
+
+  let controlCalled = false;
+  const restart = executeSimulationAction(
+    "demo",
+    "RESTART",
+    async (_matchId, action) => {
+      assert.equal(action, "RESTART");
+      controlCalled = true;
+      return {
+        id: "demo",
+        simulationStatus: "RUNNING" as const,
+        currentCycleNumber: 2,
+        currentInningsNumber: 1,
+        nextSeq: 12,
+      };
+    },
+    loop,
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(controlCalled, false);
+  releaseDelivery();
+  const result = await restart;
+  assert.equal(controlCalled, true);
+  assert.equal(result.nextSeq, 12);
+  assert.equal(loop.isEnabled, true);
+  await loop.stopAndWait();
+});
+
+test("a failed restart resumes a loop that was previously running", async () => {
+  let releaseDelivery!: () => void;
+  let signalDeliveryStarted!: () => void;
+  const deliveryGate = new Promise<void>((resolve) => {
+    releaseDelivery = resolve;
+  });
+  const deliveryStarted = new Promise<void>((resolve) => {
+    signalDeliveryStarted = resolve;
+  });
+  const loop = new SimulationLoop(async () => {
+    signalDeliveryStarted();
+    await deliveryGate;
+  }, 100000);
+  loop.start();
+  await deliveryStarted;
+
+  const restart = executeSimulationAction(
+    "demo",
+    "RESTART",
+    async () => {
+      throw new Error("Database unavailable");
+    },
+    loop,
+  );
+  releaseDelivery();
+  await assert.rejects(restart, /Database unavailable/);
+  assert.equal(loop.isEnabled, true);
+  await loop.stopAndWait();
 });

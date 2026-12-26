@@ -18,8 +18,10 @@ export async function changeSimulationStatus(
     throw new HttpError("Match not found", 404);
   }
 
-  return prisma.$transaction((transaction) =>
-    changeSimulationStatusWithinTransaction(transaction, matchId, action),
+  return prisma.$transaction(
+    (transaction) =>
+      changeSimulationStatusWithinTransaction(transaction, matchId, action),
+    { maxWait: 10000, timeout: 15000 },
   );
 }
 

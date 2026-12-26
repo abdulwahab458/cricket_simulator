@@ -1,8 +1,18 @@
 import { Router } from "express";
-import { getMatches } from "./matches.controller.js";
+import { createMatchesController } from "./matches.controller.js";
+import { matchesService, type MatchesService } from "./matches.service.js";
 
-const router = Router();
+export function createMatchesRouter(service: MatchesService = matchesService) {
+  const router = Router();
+  const { getMatches, getMatchBalls, missingMatchId } =
+    createMatchesController(service);
 
-router.get("/", getMatches);
+  router.get("/", getMatches);
+  router.get("/balls", missingMatchId);
+  router.get(/^\/{2}balls\/?$/, missingMatchId);
+  router.get("/:id/balls", getMatchBalls);
 
-export default router;
+  return router;
+}
+
+export default createMatchesRouter();
