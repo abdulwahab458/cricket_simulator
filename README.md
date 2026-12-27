@@ -89,6 +89,12 @@ There is no hard-coded FAN test password:
 
 The admin seeding command creates or updates the account, so running it again
 resets its password to the current `ADMIN_PASSWORD`. Keep that value private.
+The assignment login hint is enabled only for local Vite development and reads
+the optional `VITE_DEMO_ADMIN_EMAIL` and `VITE_DEMO_ADMIN_PASSWORD` values from
+the ignored `frontend/.env.development.local` file. These Vite values are
+visible in the development browser; do not set them for production. To make
+the displayed demo login work, use the same password as `ADMIN_PASSWORD` in
+`backend/.env` and rerun `npm run db:seed-admin`.
 
 ## Features and status
 

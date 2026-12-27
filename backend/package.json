@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc",
+    "build": "prisma generate && tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/modules/simulator/simulation.rules.test.ts src/modules/simulator/simulation.engine.test.ts src/modules/simulator/simulation.controls.test.ts src/modules/simulator/simulation.loop.test.ts src/modules/simulator/simulation.routes.test.ts src/modules/simulator/simulation.prediction-publishing.test.ts src/modules/matches/matches.routes.test.ts src/modules/predictions/predictions.routes.test.ts src/modules/predictions/prediction-settlement.test.ts src/modules/leaderboard/leaderboard.routes.test.ts src/modules/chat/chat.routes.test.ts src/modules/chat/chat-moderation.test.ts src/modules/ai/match-statistics.test.ts src/modules/ai/commentary.service.test.ts src/modules/ai/ask.routes.test.ts src/modules/sockets/match-sockets.test.ts",
