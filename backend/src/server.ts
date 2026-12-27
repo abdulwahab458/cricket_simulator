@@ -5,11 +5,18 @@ import { prisma } from "./config/database.js";
 import { initializeDemoMatchIfMissing } from "./modules/simulator/demo-initializer.js";
 import { simulationLoop } from "./modules/simulator/simulation.runtime.js";
 import { createMatchSocketServer } from "./modules/sockets/match-sockets.js";
+import { commentaryService } from "./modules/ai/commentary.service.js";
 
 const server = createServer(app);
 const matchSocketServer = createMatchSocketServer(server);
 
 async function startServer(): Promise<void> {
+  const abandonedCommentaries = await commentaryService.markPendingAsFailed();
+  if (abandonedCommentaries > 0) {
+    console.warn(
+      `Marked ${abandonedCommentaries} unfinished ball commentaries as FAILED.`,
+    );
+  }
   await initializeDemoMatchIfMissing();
   const match = await prisma.match.findUnique({
     where: { id: "demo" },

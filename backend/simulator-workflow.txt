@@ -37,11 +37,16 @@ While the simulator is running:
     -> transaction commits
     -> persisted ball is broadcast to its match room
     -> if predictions settled, the updated leaderboard is broadcast
+    -> commentary generation is scheduled in the background for the persisted
+       ball, then broadcast only after its COMPLETED record is saved
     -> loop schedules the next tick
 
 The simulator does not depend on a fan or an HTTP request being connected.
 Ball and settled-leaderboard broadcasts happen only after their database
-transaction commits.
+transaction commits. Commentary generation is asynchronous and does not delay
+the next simulator tick.
+Chat messages are validated and moderated before an APPROVED record is
+persisted, then broadcast to the corresponding match room after commit.
 
 
 FILES, ONE BY ONE
@@ -231,6 +236,9 @@ FILES, ONE BY ONE
     These are the existing match-list endpoint's HTTP layers:
     GET /api/matches -> controller -> service -> Prisma query -> JSON response.
     The simulator does not start when this endpoint is called.
+    Ball-history rows include their persisted inningsId so clients can scope
+    over state correctly across innings and repeated match cycles. Live and
+    replayed `ball` events carry the same inningsId.
 
 16. Tests
 
@@ -253,6 +261,13 @@ FILES, ONE BY ONE
 
     Predictions and leaderboard tests cover submission/auth/locking, scoring,
     idempotent settlement, aggregation, and match-room event isolation.
+
+    Chat tests cover submission and history routes, per-user rate limits,
+    Gemini fail-closed moderation, persistence ordering, and room isolation.
+
+    AI tests cover persisted match-statistic calculations, Ask API context
+    selection and failures, commentary idempotency/recovery, and commentary
+    room isolation.
 
 
 ONE DELIVERY, STEP BY STEP
@@ -304,11 +319,71 @@ To see the saved status and current scoreboard, call:
     GET /api/matches
 
 
+CHAT SUBMISSION AND HISTORY
+---------------------------
+
+POST /api/matches/:id/chat requires an authenticated FAN and a JSON body with
+one non-empty `text` field (trimmed, at most 500 characters). After checking
+that the match exists, the service reserves a per-user rate-limit slot, calls
+Gemini `gemini-3.8-flash`, and validates the strict JSON moderation result.
+Only approved text is written as APPROVED. After the transaction commits, the
+public message is emitted as `chat:message` to `match:<id>`. Rejections return
+HTTP 422; provider errors, malformed results, and timeouts fail closed with
+HTTP 503. Rejected content is not saved.
+
+GET /api/matches/:id/chat returns only approved messages in chronological
+order. It supports `limit` (1-100, default 50) and `offset` (default 0), for
+example `?limit=25&offset=0`. Public history/events omit moderation reasons.
+
+The five-message-per-user, ten-second rolling limit is in memory. A slot is
+reserved synchronously before asynchronous moderation so parallel requests
+cannot exceed the limit. Successful reservations start their window at
+persistence commit; moderation/persistence failures release their slot.
+This is suitable for the single-process demo but does not coordinate multiple
+backend instances.
+
+
+AI COMMENTARY AND ASK THE MATCH
+-------------------------------
+
+For each persisted delivery, the simulator schedules commentary generation
+after broadcasting the ball. The service first claims the ball's unique
+BallCommentary row as PENDING and loads only persisted facts for that delivery.
+It calls Gemini `gemini-3.8-flash` asynchronously; a short single-line result
+is saved as COMPLETED before `ball:commentary` is sent to `match:<id>`. A
+unique ball claim prevents duplicate generation. Provider errors or invalid
+output mark the claim FAILED without blocking the delivery loop or emitting
+commentary. On startup, abandoned PENDING claims are marked FAILED.
+
+```http
+POST /api/matches/demo/ask
+Content-Type: application/json
+
+{ "question": "Who is the top scorer?" }
+```
+
+The Ask endpoint calculates score and player figures from persisted innings
+and deliveries, then selects only context relevant to the question. Gemini is
+instructed to use that context as its sole source and not to infer missing
+facts. Known unsupported statistics are answered as unavailable by backend
+logic; missing matches return 404 and Gemini failures return 503. The API
+response is `{ "answer": "..." }`.
+
+
 IMPORTANT SCOPE AND LIMITATIONS
 -------------------------------
 
-- Ball replay/broadcasting and the settled-prediction leaderboard are
-  implemented. Chat, commentary, and AI features are not part of this guide.
+- Ball replay/broadcasting, the settled-prediction leaderboard, and Gemini
+  (`gemini-3.8-flash`) chat moderation, ball commentary, and match Q&A are
+  implemented.
+- Chat's five-per-user rolling ten-second rate limiter is process-local and
+  does not coordinate across backend instances. It reserves slots while
+  moderation and persistence are in flight, and releases them on failure.
+- Commentary is best effort: if Gemini fails, the record is FAILED and is not
+  automatically retried. Startup recovery also marks abandoned PENDING claims
+  FAILED. Gemini-backed commentary and Ask requests require the configured
+  `GEMINI_API_KEY` and can return without generated content when the provider
+  is unavailable; neither delays or mutates persisted cricket scoring.
 - The match-cycle winner/tie is logged, but the current Prisma schema has no
   match-result field, so the result is not stored as a separate record.
 - Batter and bowler state are reconstructed from the ball history on each

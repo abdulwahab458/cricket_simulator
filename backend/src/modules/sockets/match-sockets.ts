@@ -7,6 +7,8 @@ import {
   type BallEvent,
 } from "../simulator/simulation.events.js";
 import { subscribeToLeaderboardUpdates } from "../leaderboard/leaderboard.events.js";
+import { subscribeToChatMessages } from "../chat/chat.events.js";
+import { subscribeToBallCommentary } from "../ai/commentary.events.js";
 
 type ReplayConnectionState = {
   mode: "REPLAY";
@@ -209,12 +211,24 @@ export function createMatchSocketServer(
       .to(`match:${update.matchId}`)
       .emit("leaderboard:update", update);
   });
+  const unsubscribeChat = subscribeToChatMessages((message) => {
+    namespace
+      .to(`match:${message.matchId}`)
+      .emit("chat:message", message);
+  });
+  const unsubscribeCommentary = subscribeToBallCommentary((event) => {
+    namespace
+      .to(`match:${event.matchId}`)
+      .emit("ball:commentary", event);
+  });
 
   return {
     io,
     async close() {
       unsubscribe();
       unsubscribeLeaderboard();
+      unsubscribeChat();
+      unsubscribeCommentary();
       await io.close();
     },
   };

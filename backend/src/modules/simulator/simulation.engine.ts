@@ -28,6 +28,7 @@ import {
   shouldSettleOver,
 } from "../predictions/prediction-settlement.js";
 import { leaderboardService } from "../leaderboard/leaderboard.service.js";
+import { commentaryService } from "../ai/commentary.service.js";
 
 type HistoricalBall = BallForScore &
   BallForBattingState & {
@@ -140,6 +141,7 @@ export async function simulateDeliveryWithinTransaction(
   generated: boolean;
   completedCycle: CycleResult | null;
   persistedBallEvent: BallEvent | null;
+  persistedBallId: string | null;
   settledPredictionCount: number;
 }> {
   const match = await lockDemoMatch(transaction);
@@ -148,6 +150,7 @@ export async function simulateDeliveryWithinTransaction(
       generated: false,
       completedCycle: null,
       persistedBallEvent: null,
+      persistedBallId: null,
       settledPredictionCount: 0,
     };
   }
@@ -310,6 +313,7 @@ export async function simulateDeliveryWithinTransaction(
     seq: createdBall.seq,
     matchId: DEMO_MATCH_ID,
     ball: {
+      inningsId: createdBall.inningsId,
       seq: createdBall.seq,
       overNumber: createdBall.overNumber,
       ballNumber: createdBall.ballNumber,
@@ -330,6 +334,7 @@ export async function simulateDeliveryWithinTransaction(
     generated: true,
     completedCycle,
     persistedBallEvent,
+    persistedBallId: createdBall.id,
     settledPredictionCount,
   };
 }
@@ -338,8 +343,11 @@ type SimulatedDelivery = {
   generated: boolean;
   completedCycle: CycleResult | null;
   persistedBallEvent: BallEvent | null;
+  persistedBallId: string | null;
   settledPredictionCount: number;
 };
+
+type CommentaryScheduler = (callback: () => void) => void;
 
 export async function simulateNextDelivery(
   runTransaction: () => Promise<SimulatedDelivery> = () =>
@@ -353,6 +361,11 @@ export async function simulateNextDelivery(
     ),
   refreshLeaderboard: (matchId: string) => Promise<void> = (matchId) =>
     leaderboardService.refreshAndPublish(matchId),
+  generateCommentary: (ballId: string) => Promise<boolean> = (ballId) =>
+    commentaryService.generateForBall(ballId),
+  scheduleCommentary: CommentaryScheduler = (callback) => {
+    setImmediate(callback);
+  },
 ): Promise<boolean> {
   const result = await runTransaction();
   if (result.completedCycle) {
@@ -361,7 +374,22 @@ export async function simulateNextDelivery(
     );
   }
   if (result.persistedBallEvent) {
-    publishPersistedBall(result.persistedBallEvent);
+    const persistedBallId = result.persistedBallId;
+    try {
+      publishPersistedBall(result.persistedBallEvent);
+    } finally {
+      if (persistedBallId) {
+        try {
+          scheduleCommentary(() => {
+            void generateCommentary(persistedBallId).catch(() => {
+              console.error("Failed to generate commentary for a persisted ball.");
+            });
+          });
+        } catch {
+          console.error("Failed to schedule commentary for a persisted ball.");
+        }
+      }
+    }
   }
   if (result.settledPredictionCount > 0) {
     void refreshLeaderboard(DEMO_MATCH_ID).catch((error: unknown) => {

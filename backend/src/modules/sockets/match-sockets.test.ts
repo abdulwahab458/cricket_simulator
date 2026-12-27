@@ -8,6 +8,14 @@ import {
   publishLeaderboardUpdate,
   type LeaderboardUpdate,
 } from "../leaderboard/leaderboard.events.js";
+import {
+  publishChatMessage,
+  type ChatMessageEvent,
+} from "../chat/chat.events.js";
+import {
+  publishBallCommentary,
+  type BallCommentaryEvent,
+} from "../ai/commentary.events.js";
 
 async function startSocketTest(
   context: TestContext,
@@ -50,6 +58,7 @@ function ball(seq: number, matchId = "demo"): BallEvent {
     seq,
     matchId,
     ball: {
+      inningsId: "innings-1",
       seq,
       overNumber: 1,
       ballNumber: seq,
@@ -145,6 +154,7 @@ test("replays missed balls before buffered live deliveries and removes duplicate
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   assert.deepEqual(received.map((event) => event.seq), [6, 7, 8, 9, 10, 11, 12]);
+  assert.ok(received.every((event) => event.ball.inningsId === "innings-1"));
   client.disconnect();
 });
 
@@ -236,6 +246,89 @@ test("leaderboard updates are broadcast only to the subscribed match room", asyn
   assert.deepEqual(await demoUpdate, update);
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(otherReceivedUpdate, false);
+  demo.disconnect();
+  other.disconnect();
+});
+
+test("approved chat messages are broadcast only to the subscribed match room", async (context) => {
+  const { url } = await startSocketTest(
+    context,
+    new Map([["demo", []], ["other", []]]),
+    new Set(["demo", "other"]),
+  );
+  const demo = connect(url, "demo");
+  const other = connect(url, "other");
+  await Promise.all(
+    [demo, other].map(
+      (client) =>
+        new Promise<void>((resolve, reject) => {
+          client.once("connect", resolve);
+          client.once("connect_error", reject);
+        }),
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const demoMessage = new Promise<ChatMessageEvent>((resolve) => {
+    demo.once("chat:message", resolve);
+  });
+  let otherReceivedMessage = false;
+  other.on("chat:message", () => {
+    otherReceivedMessage = true;
+  });
+  const message: ChatMessageEvent = {
+    id: "message-1",
+    matchId: "demo",
+    userId: "fan-1",
+    senderName: "Fan One",
+    text: "Great shot!",
+    createdAt: new Date().toISOString(),
+    moderationStatus: "APPROVED",
+  };
+  publishChatMessage(message);
+  assert.deepEqual(await demoMessage, message);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(otherReceivedMessage, false);
+  demo.disconnect();
+  other.disconnect();
+});
+
+test("persisted commentary is broadcast only to the subscribed match room", async (context) => {
+  const { url } = await startSocketTest(
+    context,
+    new Map([["demo", []], ["other", []]]),
+    new Set(["demo", "other"]),
+  );
+  const demo = connect(url, "demo");
+  const other = connect(url, "other");
+  await Promise.all(
+    [demo, other].map(
+      (client) =>
+        new Promise<void>((resolve, reject) => {
+          client.once("connect", resolve);
+          client.once("connect_error", reject);
+        }),
+    ),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 30));
+
+  const demoCommentary = new Promise<BallCommentaryEvent>((resolve) => {
+    demo.once("ball:commentary", resolve);
+  });
+  let otherReceivedCommentary = false;
+  other.on("ball:commentary", () => {
+    otherReceivedCommentary = true;
+  });
+  const event: BallCommentaryEvent = {
+    ballId: "ball-17",
+    matchId: "demo",
+    seq: 17,
+    commentary: "A crisp boundary.",
+  };
+  publishBallCommentary(event);
+  assert.deepEqual(await demoCommentary, event);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(otherReceivedCommentary, false);
   demo.disconnect();
   other.disconnect();
 });

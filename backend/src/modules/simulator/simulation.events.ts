@@ -3,6 +3,7 @@ export type BallEvent = {
   seq: number;
   matchId: string;
   ball: {
+    inningsId: string;
     seq: number;
     overNumber: number;
     ballNumber: number;

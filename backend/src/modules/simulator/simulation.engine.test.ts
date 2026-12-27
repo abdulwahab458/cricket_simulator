@@ -73,6 +73,7 @@ test("delivery creation uses match nextSeq and updates scoreboard in its transac
   );
 
   assert.equal(result.generated, true);
+  assert.equal(result.persistedBallEvent?.ball.inningsId, "innings-1");
   assert.equal(ballCreates.length, 1);
   assert.deepEqual(ballCreates[0], {
     matchId: "demo",

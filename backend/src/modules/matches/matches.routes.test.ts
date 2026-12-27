@@ -49,6 +49,7 @@ function player(id: string, name: string, teamId: string) {
 
 const ballHistory = [
   {
+    inningsId: "innings-3-2",
     seq: 47,
     overNumber: 2,
     ballNumber: 3,
@@ -65,6 +66,7 @@ const ballHistory = [
     createdAt,
   },
   {
+    inningsId: "innings-3-2",
     seq: 45,
     overNumber: 2,
     ballNumber: 1,
@@ -81,6 +83,7 @@ const ballHistory = [
     createdAt,
   },
   {
+    inningsId: "innings-3-2",
     seq: 46,
     overNumber: 2,
     ballNumber: 2,
@@ -235,6 +238,7 @@ test("GET /api/matches/:id/balls returns complete history in ascending seq order
     [45, 46, 47],
   );
   assert.equal(body.balls[0]?.striker.name, "Batter One");
+  assert.equal(body.balls[0]?.inningsId, "innings-3-2");
   assert.equal(body.balls[1]?.extraType, "WIDE");
   assert.equal(body.balls[1]?.dismissedPlayer?.id, "p1");
   assert.equal(body.balls[2]?.dismissedPlayer, null);

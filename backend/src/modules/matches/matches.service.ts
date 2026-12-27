@@ -87,6 +87,7 @@ export function createMatchesService(database: MatchDatabase = prisma) {
             where: since === undefined ? undefined : { seq: { gt: since } },
             orderBy: { seq: "asc" },
             select: {
+              inningsId: true,
               seq: true,
               overNumber: true,
               ballNumber: true,

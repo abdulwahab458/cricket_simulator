@@ -6,6 +6,8 @@ import adminRouter from "./modules/auth/admin.routes.js";
 import matchesRouter from "./modules/matches/matches.routes.js";
 import predictionsRouter from "./modules/predictions/predictions.routes.js";
 import leaderboardRouter from "./modules/leaderboard/leaderboard.routes.js";
+import chatRouter from "./modules/chat/chat.routes.js";
+import askRouter from "./modules/ai/ask.routes.js";
 import simulationRouter from "./modules/simulator/simulation.routes.js";
 import { HttpError } from "./utils/http-error.js";
 
@@ -13,6 +15,8 @@ export function createApp(
   matchesRoutes: Router = matchesRouter,
   predictionsRoutes: Router = predictionsRouter,
   leaderboardRoutes: Router = leaderboardRouter,
+  chatRoutes: Router = chatRouter,
+  askRoutes: Router = askRouter,
 ) {
   const app = express();
 
@@ -27,6 +31,8 @@ export function createApp(
   app.use("/api/matches", matchesRoutes);
   app.use("/api/matches", predictionsRoutes);
   app.use("/api/matches", leaderboardRoutes);
+  app.use("/api/matches", chatRoutes);
+  app.use("/api/matches", askRoutes);
   app.use("/api/matches", simulationRouter);
   app.use("/api", adminRouter);
 
