@@ -18,6 +18,16 @@ import {
   type Bowler,
   type CycleResult,
 } from "./simulation.rules.js";
+import {
+  publishPersistedBall,
+  type BallEvent,
+} from "./simulation.events.js";
+import {
+  countLegalBallsInOver,
+  settleOverPredictions,
+  shouldSettleOver,
+} from "../predictions/prediction-settlement.js";
+import { leaderboardService } from "../leaderboard/leaderboard.service.js";
 
 type HistoricalBall = BallForScore &
   BallForBattingState & {
@@ -126,10 +136,20 @@ async function completeInnings(
 export async function simulateDeliveryWithinTransaction(
   transaction: Prisma.TransactionClient,
   random: () => number = Math.random,
-): Promise<{ generated: boolean; completedCycle: CycleResult | null }> {
+): Promise<{
+  generated: boolean;
+  completedCycle: CycleResult | null;
+  persistedBallEvent: BallEvent | null;
+  settledPredictionCount: number;
+}> {
   const match = await lockDemoMatch(transaction);
   if (match.simulationStatus !== "RUNNING") {
-    return { generated: false, completedCycle: null };
+    return {
+      generated: false,
+      completedCycle: null,
+      persistedBallEvent: null,
+      settledPredictionCount: 0,
+    };
   }
 
   const innings = await transaction.innings.findUnique({
@@ -235,7 +255,23 @@ export async function simulateDeliveryWithinTransaction(
     dismissalType: outcome.dismissalType,
     isLegal: outcome.isLegal,
   };
-  const createdBall = await transaction.ball.create({ data: ballData });
+  const createdBall = await transaction.ball.create({
+    data: ballData,
+    include: {
+      striker: {
+        select: { id: true, name: true, role: true, teamId: true },
+      },
+      nonStriker: {
+        select: { id: true, name: true, role: true, teamId: true },
+      },
+      bowler: {
+        select: { id: true, name: true, role: true, teamId: true },
+      },
+      dismissedPlayer: {
+        select: { id: true, name: true, role: true, teamId: true },
+      },
+    },
+  });
   const newScore = calculateScore([...history, createdBall]);
 
   await transaction.innings.update({
@@ -247,30 +283,90 @@ export async function simulateDeliveryWithinTransaction(
     data: { nextSeq: match.nextSeq + 1 },
   });
 
+  const inningsEndReason = getInningsEndReason(newScore, innings.targetRuns);
+  const legalBallsInOver = countLegalBallsInOver(
+    [...historicalBalls, createdBall],
+    createdBall.overNumber,
+  );
+  let settledPredictionCount = 0;
+  if (shouldSettleOver(legalBallsInOver, inningsEndReason !== null)) {
+    settledPredictionCount = await settleOverPredictions(transaction, {
+      matchId: innings.matchId,
+      inningsId: innings.id,
+      overNumber: createdBall.overNumber,
+    });
+  }
+
   let completedCycle: CycleResult | null = null;
-  if (getInningsEndReason(newScore, innings.targetRuns) !== null) {
+  if (inningsEndReason !== null) {
     completedCycle = await completeInnings(
       transaction,
       innings,
       newScore.totalRuns,
     );
   }
-  return { generated: true, completedCycle };
+  const persistedBallEvent: BallEvent = {
+    type: "ball",
+    seq: createdBall.seq,
+    matchId: DEMO_MATCH_ID,
+    ball: {
+      seq: createdBall.seq,
+      overNumber: createdBall.overNumber,
+      ballNumber: createdBall.ballNumber,
+      striker: createdBall.striker,
+      nonStriker: createdBall.nonStriker,
+      bowler: createdBall.bowler,
+      batterRuns: createdBall.batterRuns,
+      extraRuns: createdBall.extraRuns,
+      totalRuns: createdBall.totalRuns,
+      extraType: createdBall.extraType,
+      isLegal: createdBall.isLegal,
+      dismissalType: createdBall.dismissalType,
+      dismissedPlayer: createdBall.dismissedPlayer,
+      createdAt: createdBall.createdAt.toISOString(),
+    },
+  };
+  return {
+    generated: true,
+    completedCycle,
+    persistedBallEvent,
+    settledPredictionCount,
+  };
 }
 
-export async function simulateNextDelivery(): Promise<boolean> {
-  const result = await prisma.$transaction(
-    (transaction) => simulateDeliveryWithinTransaction(transaction),
-    {
-      maxWait: 5000,
-      timeout: 10000,
-      isolationLevel: "ReadCommitted",
-    },
-  );
+type SimulatedDelivery = {
+  generated: boolean;
+  completedCycle: CycleResult | null;
+  persistedBallEvent: BallEvent | null;
+  settledPredictionCount: number;
+};
+
+export async function simulateNextDelivery(
+  runTransaction: () => Promise<SimulatedDelivery> = () =>
+    prisma.$transaction(
+      (transaction) => simulateDeliveryWithinTransaction(transaction),
+      {
+        maxWait: 5000,
+        timeout: 10000,
+        isolationLevel: "ReadCommitted",
+      },
+    ),
+  refreshLeaderboard: (matchId: string) => Promise<void> = (matchId) =>
+    leaderboardService.refreshAndPublish(matchId),
+): Promise<boolean> {
+  const result = await runTransaction();
   if (result.completedCycle) {
     console.info(
       `Demo cycle result: ${result.completedCycle.tied ? "tied" : `winner ${result.completedCycle.winnerTeamId}`}.`,
     );
+  }
+  if (result.persistedBallEvent) {
+    publishPersistedBall(result.persistedBallEvent);
+  }
+  if (result.settledPredictionCount > 0) {
+    void refreshLeaderboard(DEMO_MATCH_ID).catch((error: unknown) => {
+      console.error("Failed to publish the updated leaderboard:", error);
+    });
   }
   return result.generated;
 }

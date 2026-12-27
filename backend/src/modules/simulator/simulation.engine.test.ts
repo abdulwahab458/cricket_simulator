@@ -196,6 +196,10 @@ test("the 120th legal delivery completes the innings and creates its chase", asy
         createdAt: new Date(),
         ...args.data,
       }),
+      aggregate: async () => ({ _sum: { totalRuns: 0 } }),
+    },
+    prediction: {
+      findMany: async () => [],
     },
   } as unknown as Prisma.TransactionClient;
 
@@ -245,4 +249,118 @@ test("the 120th legal delivery completes the innings and creates its chase", asy
       data: { currentCycleNumber: 1, currentInningsNumber: 2 },
     },
   ]);
+});
+
+test("an early completed chase settles predictions for its partial final over", async () => {
+  const battingPlayers = Array.from({ length: 11 }, (_, index) => ({
+    id: `batter-${index + 1}`,
+    jerseyNumber: index + 1,
+  }));
+  const bowlingPlayers = [
+    { id: "bowler-1", jerseyNumber: 1, role: "BOWLER" },
+  ];
+  const historicalBalls = [1, 2].map((ballNumber) => ({
+    seq: ballNumber,
+    overNumber: 1,
+    ballNumber,
+    strikerId: "batter-1",
+    nonStrikerId: "batter-2",
+    bowlerId: "bowler-1",
+    batterRuns: 0,
+    extraRuns: 0,
+    totalRuns: 0,
+    extraType: null,
+    dismissedPlayerId: null,
+    isLegal: true,
+  }));
+  const settlements: Array<Record<string, unknown>> = [];
+  const transaction = {
+    $queryRaw: async () => [{ id: "demo" }],
+    match: {
+      findUnique: async () => ({
+        simulationStatus: "RUNNING",
+        currentCycleNumber: 1,
+        currentInningsNumber: 2,
+        nextSeq: 3,
+      }),
+      update: async () => undefined,
+    },
+    innings: {
+      findUnique: async (args: {
+        where: {
+          matchId_cycleNumber_inningsNumber: {
+            inningsNumber: number;
+          };
+        };
+      }) =>
+        args.where.matchId_cycleNumber_inningsNumber.inningsNumber === 2
+          ? {
+              id: "innings-2",
+              matchId: "demo",
+              cycleNumber: 1,
+              inningsNumber: 2,
+              battingTeamId: "australia",
+              bowlingTeamId: "india",
+              status: "IN_PROGRESS",
+              totalRuns: 0,
+              wickets: 0,
+              legalBalls: 2,
+              extras: 0,
+              targetRuns: 1,
+            }
+          : {
+              totalRuns: 0,
+              battingTeamId: "india",
+            },
+      update: async () => undefined,
+      create: async () => undefined,
+    },
+    team: {
+      findUnique: async (args: { where: { id: string } }) => ({
+        players:
+          args.where.id === "australia" ? battingPlayers : bowlingPlayers,
+      }),
+    },
+    ball: {
+      findMany: async () => historicalBalls,
+      create: async (args: {
+        data: Record<string, unknown>;
+      }) => ({
+        id: "ball-3",
+        createdAt: new Date(),
+        striker: { id: "batter-1", name: "Batter One", role: "BATTER", teamId: "australia" },
+        nonStriker: { id: "batter-2", name: "Batter Two", role: "BATTER", teamId: "australia" },
+        bowler: { id: "bowler-1", name: "Bowler One", role: "BOWLER", teamId: "india" },
+        dismissedPlayer: null,
+        ...args.data,
+      }),
+      aggregate: async () => ({ _sum: { totalRuns: 1 } }),
+    },
+    prediction: {
+      findMany: async () => [{ id: "prediction-1", bucket: "ZERO_TO_FIVE" }],
+      updateMany: async (args: Record<string, unknown>) => {
+        settlements.push(args);
+        return { count: 1 };
+      },
+    },
+  } as unknown as Prisma.TransactionClient;
+
+  const result = await simulateDeliveryWithinTransaction(
+    transaction,
+    () => 0.36,
+  );
+
+  assert.equal(result.settledPredictionCount, 1);
+  assert.deepEqual(settlements[0]?.where, {
+    id: "prediction-1",
+    status: "PENDING",
+  });
+  assert.equal(
+    (settlements[0]?.data as { actualRuns: number }).actualRuns,
+    1,
+  );
+  assert.equal(
+    (settlements[0]?.data as { status: string }).status,
+    "SETTLED",
+  );
 });

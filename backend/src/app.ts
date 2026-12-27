@@ -4,10 +4,16 @@ import { ZodError } from "zod";
 import authRouter from "./modules/auth/auth.routes.js";
 import adminRouter from "./modules/auth/admin.routes.js";
 import matchesRouter from "./modules/matches/matches.routes.js";
+import predictionsRouter from "./modules/predictions/predictions.routes.js";
+import leaderboardRouter from "./modules/leaderboard/leaderboard.routes.js";
 import simulationRouter from "./modules/simulator/simulation.routes.js";
 import { HttpError } from "./utils/http-error.js";
 
-export function createApp(matchesRoutes: Router = matchesRouter) {
+export function createApp(
+  matchesRoutes: Router = matchesRouter,
+  predictionsRoutes: Router = predictionsRouter,
+  leaderboardRoutes: Router = leaderboardRouter,
+) {
   const app = express();
 
   app.use(cors());
@@ -19,6 +25,8 @@ export function createApp(matchesRoutes: Router = matchesRouter) {
 
   app.use("/api/auth", authRouter);
   app.use("/api/matches", matchesRoutes);
+  app.use("/api/matches", predictionsRoutes);
+  app.use("/api/matches", leaderboardRoutes);
   app.use("/api/matches", simulationRouter);
   app.use("/api", adminRouter);
 

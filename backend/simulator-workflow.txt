@@ -32,12 +32,16 @@ While the simulator is running:
        -> engine reads innings, teams, players, and this innings' ball history
        -> simulation.rules.ts helps choose and score the next delivery
        -> engine inserts the ball, updates innings and nextSeq
+       -> engine settles predictions if the over or innings is complete
        -> engine creates the next innings/cycle when one ends
     -> transaction commits
+    -> persisted ball is broadcast to its match room
+    -> if predictions settled, the updated leaderboard is broadcast
     -> loop schedules the next tick
 
 The simulator does not depend on a fan or an HTTP request being connected.
-WebSocket broadcasting is intentionally not implemented in this phase.
+Ball and settled-leaderboard broadcasts happen only after their database
+transaction commits.
 
 
 FILES, ONE BY ONE
@@ -62,6 +66,7 @@ FILES, ONE BY ONE
 
    Builds the Express application and mounts the routes:
    - /api/matches is mounted for the match listing.
+   - /api/matches is mounted for prediction submission and leaderboard reads.
    - /api/matches is also mounted for the simulation-control route.
 
    It also contains shared error handling. A validation error is returned as
@@ -170,8 +175,12 @@ FILES, ONE BY ONE
     - Creates a Ball with seq = Match.nextSeq.
     - Recomputes the scoreboard from ball history plus the new ball.
     - Updates innings score and Match.nextSeq in the same transaction.
+    - Counts legal deliveries in the current over and settles its pending
+      predictions after six legal deliveries or an early innings end.
     - If the innings ended, marks it completed, creates the next innings, and
       updates the match's current cycle/innings numbers.
+    - After commit, publishes the ball and refreshes the leaderboard when at
+      least one prediction was settled.
 
     If any database operation fails, the transaction rolls back together:
     the new ball, score change, and sequence increment are not partially saved.
@@ -242,6 +251,9 @@ FILES, ONE BY ONE
     simulation.routes.test.ts checks unauthenticated and FAN requests are
     rejected and invalid actions are reported as validation errors.
 
+    Predictions and leaderboard tests cover submission/auth/locking, scoring,
+    idempotent settlement, aggregation, and match-room event isolation.
+
 
 ONE DELIVERY, STEP BY STEP
 --------------------------
@@ -257,10 +269,15 @@ Suppose Match.nextSeq is 37 and the current innings has five legal balls.
 7. The engine inserts the Ball with seq 37 and the selected player IDs.
 8. It sums the persisted balls plus this new ball; legalBalls becomes 6.
 9. It updates the innings scoreboard and Match.nextSeq to 38.
-10. If the innings has ended, the next innings is created in this same
+10. If this was the sixth legal ball or the innings ended early, pending
+    predictions for this innings and over are conditionally settled in the
+    same transaction.
+11. If the innings has ended, the next innings is created in this same
     transaction.
-11. Prisma commits. Only then is the delivery considered persisted.
-12. The loop waits one second and attempts the next delivery.
+12. Prisma commits. Only then is the ball event broadcast.
+13. If a prediction was settled, the committed leaderboard is read and
+    `leaderboard:update` is emitted to the match room.
+14. The loop waits one second and attempts the next delivery.
 
 An illegal wide/no-ball still gets a new seq and adds its extras to the score,
 but legalBalls does not change. The following delivery therefore uses the same
@@ -290,7 +307,8 @@ To see the saved status and current scoreboard, call:
 IMPORTANT SCOPE AND LIMITATIONS
 -------------------------------
 
-- No WebSockets, commentary, predictions, chat, or AI are implemented here.
+- Ball replay/broadcasting and the settled-prediction leaderboard are
+  implemented. Chat, commentary, and AI features are not part of this guide.
 - The match-cycle winner/tie is logged, but the current Prisma schema has no
   match-result field, so the result is not stored as a separate record.
 - Batter and bowler state are reconstructed from the ball history on each

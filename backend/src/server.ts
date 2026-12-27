@@ -4,8 +4,10 @@ import { env } from "./config/env.js";
 import { prisma } from "./config/database.js";
 import { initializeDemoMatchIfMissing } from "./modules/simulator/demo-initializer.js";
 import { simulationLoop } from "./modules/simulator/simulation.runtime.js";
+import { createMatchSocketServer } from "./modules/sockets/match-sockets.js";
 
 const server = createServer(app);
+const matchSocketServer = createMatchSocketServer(server);
 
 async function startServer(): Promise<void> {
   await initializeDemoMatchIfMissing();
@@ -33,6 +35,7 @@ async function startServer(): Promise<void> {
 async function shutdown(signal: string): Promise<void> {
   console.log(`Received ${signal}; shutting down the API and simulator.`);
   await simulationLoop.stopAndWait();
+  await matchSocketServer.close();
   if (server.listening) {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => {
