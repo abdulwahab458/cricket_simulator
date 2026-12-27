@@ -98,7 +98,10 @@ function apiError(status: number, message: string) {
   };
 }
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllEnvs();
+});
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -139,6 +142,33 @@ beforeEach(() => {
 });
 
 describe("authentication flows", () => {
+  it("shows and prefills the assignment admin credentials in development", async () => {
+    vi.stubEnv("DEV", true);
+    vi.stubEnv("VITE_DEMO_ADMIN_EMAIL", "admin@gmail.com");
+    vi.stubEnv("VITE_DEMO_ADMIN_PASSWORD", "admin1234");
+    const user = userEvent.setup();
+    renderAt("/login");
+
+    const credentials = screen.getByRole("complementary", {
+      name: "Assignment admin credentials",
+    });
+    expect(within(credentials).getByText("admin@gmail.com")).toBeInTheDocument();
+    expect(within(credentials).getByText("admin1234")).toBeInTheDocument();
+    await user.click(within(credentials).getByRole("button", { name: "Fill login form" }));
+    expect(screen.getByLabelText("Email address")).toHaveValue("admin@gmail.com");
+    expect(screen.getByLabelText("Password")).toHaveValue("admin1234");
+  });
+
+  it("does not expose assignment credentials in production builds", () => {
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("VITE_DEMO_ADMIN_EMAIL", "admin@gmail.com");
+    vi.stubEnv("VITE_DEMO_ADMIN_PASSWORD", "admin1234");
+    renderAt("/login");
+    expect(screen.queryByRole("complementary", {
+      name: "Assignment admin credentials",
+    })).not.toBeInTheDocument();
+  });
+
   it("logs in against the API and persists its JWT session", async () => {
     const user = userEvent.setup();
     renderAt("/login");

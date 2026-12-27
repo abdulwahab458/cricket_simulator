@@ -22,8 +22,17 @@ export function LoginPage() {
   const {
     register,
     handleSubmit,
+    setValue,
     formState: { errors, isSubmitting },
   } = useForm<LoginValues>({ resolver: zodResolver(loginSchema) });
+  const demoAdmin = import.meta.env.DEV &&
+      import.meta.env.VITE_DEMO_ADMIN_EMAIL?.trim() &&
+      import.meta.env.VITE_DEMO_ADMIN_PASSWORD
+    ? {
+        email: import.meta.env.VITE_DEMO_ADMIN_EMAIL.trim(),
+        password: import.meta.env.VITE_DEMO_ADMIN_PASSWORD,
+      }
+    : null;
 
   const submit = handleSubmit(async (values) => {
     setServerError("");
@@ -86,6 +95,28 @@ export function LoginPage() {
             {!isSubmitting && <ArrowRight size={17} className="button-tail" />}
           </Button>
         </form>
+        {demoAdmin && (
+          <aside className="demo-credentials" aria-label="Assignment admin credentials">
+            <div>
+              <strong>Assignment admin login</strong>
+              <span>Local development demo account</span>
+            </div>
+            <dl>
+              <div><dt>Email</dt><dd>{demoAdmin.email}</dd></div>
+              <div><dt>Password</dt><dd>{demoAdmin.password}</dd></div>
+            </dl>
+            <button
+              className="demo-credentials-action"
+              type="button"
+              onClick={() => {
+                setValue("email", demoAdmin.email);
+                setValue("password", demoAdmin.password);
+              }}
+            >
+              Fill login form
+            </button>
+          </aside>
+        )}
         <p className="auth-switch">
           New to the stands? <Link to="/signup">Create an account</Link>
         </p>
