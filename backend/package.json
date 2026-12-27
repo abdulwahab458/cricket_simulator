@@ -8,25 +8,34 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/modules/simulator/simulation.rules.test.ts src/modules/simulator/simulation.engine.test.ts src/modules/simulator/simulation.controls.test.ts src/modules/simulator/simulation.loop.test.ts src/modules/simulator/simulation.routes.test.ts src/modules/simulator/simulation.prediction-publishing.test.ts src/modules/matches/matches.routes.test.ts src/modules/predictions/predictions.routes.test.ts src/modules/predictions/prediction-settlement.test.ts src/modules/leaderboard/leaderboard.routes.test.ts src/modules/chat/chat.routes.test.ts src/modules/chat/chat-moderation.test.ts src/modules/ai/match-statistics.test.ts src/modules/ai/commentary.service.test.ts src/modules/ai/ask.routes.test.ts src/modules/sockets/match-sockets.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
+    "db:seed": "prisma db seed",
+    "db:seed-admin": "tsx prisma/seed-admin.ts",
     "db:studio": "prisma studio"
   },
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
+    "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.3",
     "pg": "^8.23.1",
+    "socket.io": "^4.8.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "24.19.5",
     "@types/pg": "^8.23.1",
     "prisma": "7.10.1",
+    "socket.io-client": "^4.8.4",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3"
   }

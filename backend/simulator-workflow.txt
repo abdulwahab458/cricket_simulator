@@ -1,0 +1,410 @@
+KRIKBUZZ LIVE - SIMULATOR WORKFLOW GUIDE
+========================================
+
+This guide explains how the Phase 4 simulator is split across files and how
+those files work together. Read the "Big picture" first, then follow the file
+list in workflow order.
+
+
+BIG PICTURE
+-----------
+
+There is one permanent match, whose database ID is "demo". The database is the
+source of truth for its status, innings score, ball history, and next sequence
+number.
+
+When the backend starts:
+
+  server.ts
+    -> initializeDemoMatchIfMissing()
+       -> if "demo" is absent, seedDemoMatch() creates the teams, players,
+          match, and first innings
+    -> read the saved simulationStatus
+    -> if RUNNING, start the one process-wide simulation loop
+    -> listen for HTTP requests
+
+While the simulator is running:
+
+  simulation.loop.ts schedules one tick
+    -> simulation.runtime.ts holds the shared loop instance
+    -> simulation.engine.ts opens a Prisma transaction
+       -> simulation.persistence.ts locks the "demo" Match row
+       -> engine reads innings, teams, players, and this innings' ball history
+       -> simulation.rules.ts helps choose and score the next delivery
+       -> engine inserts the ball, updates innings and nextSeq
+       -> engine settles predictions if the over or innings is complete
+       -> engine creates the next innings/cycle when one ends
+    -> transaction commits
+    -> persisted ball is broadcast to its match room
+    -> if predictions settled, the updated leaderboard is broadcast
+    -> commentary generation is scheduled in the background for the persisted
+       ball, then broadcast only after its COMPLETED record is saved
+    -> loop schedules the next tick
+
+The simulator does not depend on a fan or an HTTP request being connected.
+Ball and settled-leaderboard broadcasts happen only after their database
+transaction commits. Commentary generation is asynchronous and does not delay
+the next simulator tick.
+Chat messages are validated and moderated before an APPROVED record is
+persisted, then broadcast to the corresponding match room after commit.
+
+
+FILES, ONE BY ONE
+-----------------
+
+1. src/server.ts
+
+   This is the backend process entry point. It creates the HTTP server, then
+   runs startup initialization before accepting requests.
+
+   Startup behavior:
+   - Calls initializeDemoMatchIfMissing().
+   - Reads the persisted simulationStatus for match "demo".
+   - Starts simulationLoop only if the saved status is RUNNING.
+   - Leaves PAUSED and STOPPED alone; it does not reset match progress.
+   - Starts listening on the configured port.
+
+   On SIGINT or SIGTERM it stops the loop, waits for an in-flight delivery,
+   closes the HTTP server, and disconnects Prisma.
+
+2. src/app.ts
+
+   Builds the Express application and mounts the routes:
+   - /api/matches is mounted for the match listing.
+   - /api/matches is mounted for prediction submission and leaderboard reads.
+   - /api/matches is also mounted for the simulation-control route.
+
+   It also contains shared error handling. A validation error is returned as
+   HTTP 400, an HttpError uses its status code, and unexpected errors are
+   logged and returned as HTTP 500.
+
+3. src/modules/simulator/demo-initializer.ts
+
+   Checks whether match ID "demo" exists.
+   - If it exists, this function returns without changing it.
+   - If it does not exist, it calls seedDemoMatch().
+
+   This is why restarting the backend does not reseed or reset an existing
+   match.
+
+4. src/modules/simulator/demo-seed.ts
+
+   Holds the reusable seed/initialization logic:
+   - Upserts the two teams by stable IDs.
+   - Inserts their players with createMany(skipDuplicates).
+   - Upserts match "demo" and the first innings using create-only updates.
+
+   "Create-only" means the update portion is empty. If a record already exists,
+   the seed does not change its current score, status, or sequence number.
+   This function is used by both the Prisma seed entry point and startup when
+   the demo match is missing.
+
+5. prisma/seed.ts
+
+   Small Prisma CLI entry point. It calls seedDemoMatch(), reports success or
+   failure, sets a failing process exit code on error, and disconnects Prisma.
+   Run it from the backend directory with:
+
+       npm run db:seed
+
+6. src/modules/simulator/simulation.runtime.ts
+
+   Creates the shared SimulationLoop instance and gives it the delivery
+   function simulateNextDelivery(). The server and admin controller import
+   this same instance, so they start and stop the same loop rather than making
+   separate loops.
+
+7. src/modules/simulator/simulation.loop.ts
+
+   Owns the timer and makes sure only one delivery attempt runs at a time.
+   - start() is idempotent: repeated calls do not schedule another loop.
+   - The first tick is scheduled immediately.
+   - A later tick is scheduled after the current attempt finishes.
+   - The default delay between attempts is 1 second.
+   - A rejected delivery logs an error; later attempts are still scheduled.
+   - stop() cancels the scheduled timer.
+   - stopAndWait() also waits for a delivery already in progress.
+
+   This is a self-scheduling timeout, not setInterval. That prevents a slow
+   database request from overlapping with another scheduled delivery.
+
+8. src/modules/simulator/simulation.persistence.ts
+
+   Provides lockDemoMatch(), shared by delivery generation and admin controls.
+   It executes SELECT ... FOR UPDATE on the "demo" Match row inside the active
+   Prisma transaction, then reads the match.
+
+   The row lock serializes a delivery against another delivery or an admin
+   state change. This prevents two operations from using the same nextSeq or
+   acting on stale match status at the same time.
+
+9. src/modules/simulator/simulation.rules.ts
+
+   Contains cricket decisions and calculations that do not need to query the
+   database:
+   - OUTCOME_WEIGHTS gives each possible delivery a probability weight.
+   - chooseOutcome() turns a random number into a dot, runs, extra, or wicket.
+   - calculateScore() totals runs, wickets, legal balls, and extras from balls.
+   - getDeliveryPosition() derives displayed over/ball numbers from legal balls.
+   - getOvers() and getRunRate() calculate scoreboard display values.
+   - initialBatterState() and advanceBatterState() track batter rotation and
+     replacements by replaying recorded deliveries.
+   - selectNextBowler() chooses an eligible bowler, avoiding consecutive overs
+     and the four-over T20 limit.
+   - getInningsEndReason() checks all-out, 20 overs, or a reached target.
+   - nextInnings() calculates the next innings/cycle and chase target.
+   - getCycleResult() compares the two innings scores.
+   - statusAfterAction() validates allowed START/PAUSE/RESUME transitions.
+
+   The random source is injectable into outcome and bowler selection functions
+   so tests can force exact outcomes instead of relying on chance.
+
+10. src/modules/simulator/simulation.engine.ts
+
+    Coordinates one delivery and the innings lifecycle.
+
+    simulateNextDelivery():
+    - Opens a Prisma transaction.
+    - Calls simulateDeliveryWithinTransaction().
+    - Logs a cycle result after the transaction commits, when applicable.
+
+    simulateDeliveryWithinTransaction():
+    - Locks and reads the match.
+    - Does nothing if the saved status is not RUNNING.
+    - Finds the current IN_PROGRESS innings using the match's cycle and innings
+      numbers.
+    - Reads team players and this innings' persisted balls.
+    - Replays ball history to recover striker and non-striker; no in-memory
+      batter state is relied upon after a process restart.
+    - Calculates legal-ball position and selects/reuses the over's bowler.
+    - Creates a Ball with seq = Match.nextSeq.
+    - Recomputes the scoreboard from ball history plus the new ball.
+    - Updates innings score and Match.nextSeq in the same transaction.
+    - Counts legal deliveries in the current over and settles its pending
+      predictions after six legal deliveries or an early innings end.
+    - If the innings ended, marks it completed, creates the next innings, and
+      updates the match's current cycle/innings numbers.
+    - After commit, publishes the ball and refreshes the leaderboard when at
+      least one prediction was settled.
+
+    If any database operation fails, the transaction rolls back together:
+    the new ball, score change, and sequence increment are not partially saved.
+    The database unique constraint on (matchId, seq) is an additional guard.
+
+11. src/modules/simulator/simulation.controls.ts
+
+    Implements state changes in transactions, also locking the match row.
+    Only the permanent match ID "demo" is accepted.
+
+    START: valid from STOPPED; sets status to RUNNING.
+    PAUSE: valid from RUNNING; sets status to PAUSED.
+    RESUME: valid from PAUSED; sets status to RUNNING.
+    RESTART: creates a fresh innings in a new cycle, reverses the initial
+             batting order, and sets status to RUNNING. It preserves old balls
+             and leaves nextSeq increasing.
+
+    Restart does not delete prior innings or deliveries.
+
+12. src/modules/simulator/simulation.routes.ts
+
+    Defines POST /api/matches/:id/simulate.
+    The middleware requires a valid bearer token and ADMIN role. Zod checks
+    that the JSON body has an action of START, PAUSE, RESUME, or RESTART.
+    Invalid bodies are rejected before the controller is called.
+
+13. src/modules/simulator/simulation.controller.ts
+
+    Thin HTTP layer for the controls:
+    - Reads action from the validated request body.
+    - Reads match ID from the URL.
+    - Calls changeSimulationStatus().
+    - Starts the shared loop if the committed match state is RUNNING; otherwise
+      stops it.
+    - Returns the match's updated simulation status and cycle/sequence state.
+
+    Cricket and persistence logic live in the engine and controls service, not
+    in this controller.
+
+14. src/modules/matches/matches.service.ts
+
+    Reads match, home/away teams, and active innings for GET /api/matches.
+    It calculates overs and run rate from the persisted scoreboard snapshot.
+    It selects only public match/team/score fields; user data is not included.
+
+15. src/modules/matches/matches.controller.ts and matches.routes.ts
+
+    These are the existing match-list endpoint's HTTP layers:
+    GET /api/matches -> controller -> service -> Prisma query -> JSON response.
+    The simulator does not start when this endpoint is called.
+    Ball-history rows include their persisted inningsId so clients can scope
+    over state correctly across innings and repeated match cycles. Live and
+    replayed `ball` events carry the same inningsId.
+
+16. Tests
+
+    simulation.rules.test.ts checks weighted outcomes, legal/illegal balls,
+    score calculations, over positions, batter/bowler rotation, innings/cycle
+    rules, and control-state transitions.
+
+    simulation.engine.test.ts uses a transaction-shaped fake to check nextSeq,
+    ball creation, scoreboard updates, paused behavior, and the 20-over
+    transition without writing to the real database.
+
+    simulation.controls.test.ts checks restart creates a new cycle and keeps
+    the existing global nextSeq.
+
+    simulation.loop.test.ts checks loop idempotence, no overlapping deliveries,
+    stopping, and that the configured interval is below three seconds.
+
+    simulation.routes.test.ts checks unauthenticated and FAN requests are
+    rejected and invalid actions are reported as validation errors.
+
+    Predictions and leaderboard tests cover submission/auth/locking, scoring,
+    idempotent settlement, aggregation, and match-room event isolation.
+
+    Chat tests cover submission and history routes, per-user rate limits,
+    Gemini fail-closed moderation, persistence ordering, and room isolation.
+
+    AI tests cover persisted match-statistic calculations, Ask API context
+    selection and failures, commentary idempotency/recovery, and commentary
+    room isolation.
+
+
+ONE DELIVERY, STEP BY STEP
+--------------------------
+
+Suppose Match.nextSeq is 37 and the current innings has five legal balls.
+
+1. The loop calls simulateNextDelivery().
+2. A transaction locks the "demo" Match row and reads nextSeq = 37.
+3. The engine loads the active innings and its saved ball history.
+4. It calculates the next display position as over 1, ball 6.
+5. It recovers the batters from ball history and selects the current bowler.
+6. The rules choose a weighted outcome, for example a single.
+7. The engine inserts the Ball with seq 37 and the selected player IDs.
+8. It sums the persisted balls plus this new ball; legalBalls becomes 6.
+9. It updates the innings scoreboard and Match.nextSeq to 38.
+10. If this was the sixth legal ball or the innings ended early, pending
+    predictions for this innings and over are conditionally settled in the
+    same transaction.
+11. If the innings has ended, the next innings is created in this same
+    transaction.
+12. Prisma commits. Only then is the ball event broadcast.
+13. If a prediction was settled, the committed leaderboard is read and
+    `leaderboard:update` is emitted to the match room.
+14. The loop waits one second and attempts the next delivery.
+
+An illegal wide/no-ball still gets a new seq and adds its extras to the score,
+but legalBalls does not change. The following delivery therefore uses the same
+legal-ball position. Byes and leg-byes are legal deliveries.
+
+
+HOW TO USE THE ADMIN CONTROLS
+-----------------------------
+
+The request must include an ADMIN bearer token:
+
+    POST /api/matches/demo/simulate
+    Content-Type: application/json
+    Authorization: Bearer <admin-token>
+
+    { "action": "PAUSE" }
+
+START, PAUSE, and RESUME are accepted only from their matching prior statuses;
+an invalid transition returns HTTP 409. RESTART creates the next cycle.
+Authentication, authorization, and body validation happen before the controller.
+
+To see the saved status and current scoreboard, call:
+
+    GET /api/matches
+
+
+CHAT SUBMISSION AND HISTORY
+---------------------------
+
+POST /api/matches/:id/chat requires an authenticated FAN and a JSON body with
+one non-empty `text` field (trimmed, at most 500 characters). After checking
+that the match exists, the service reserves a per-user rate-limit slot, calls
+Gemini `gemini-3.8-flash`, and validates the strict JSON moderation result.
+Only approved text is written as APPROVED. After the transaction commits, the
+public message is emitted as `chat:message` to `match:<id>`. Rejections return
+HTTP 422; provider errors, malformed results, and timeouts fail closed with
+HTTP 503. Rejected content is not saved.
+
+GET /api/matches/:id/chat returns only approved messages in chronological
+order. It supports `limit` (1-100, default 50) and `offset` (default 0), for
+example `?limit=25&offset=0`. Public history/events omit moderation reasons.
+
+The five-message-per-user, ten-second rolling limit is in memory. A slot is
+reserved synchronously before asynchronous moderation so parallel requests
+cannot exceed the limit. Successful reservations start their window at
+persistence commit; moderation/persistence failures release their slot.
+This is suitable for the single-process demo but does not coordinate multiple
+backend instances.
+
+
+AI COMMENTARY AND ASK THE MATCH
+-------------------------------
+
+For each persisted delivery, the simulator schedules commentary generation
+after broadcasting the ball. The service first claims the ball's unique
+BallCommentary row as PENDING and loads only persisted facts for that delivery.
+It calls Gemini `gemini-3.8-flash` asynchronously; a short single-line result
+is saved as COMPLETED before `ball:commentary` is sent to `match:<id>`. A
+unique ball claim prevents duplicate generation. Provider errors or invalid
+output mark the claim FAILED without blocking the delivery loop or emitting
+commentary. On startup, abandoned PENDING claims are marked FAILED.
+
+```http
+POST /api/matches/demo/ask
+Content-Type: application/json
+
+{ "question": "Who is the top scorer?" }
+```
+
+The Ask endpoint calculates score and player figures from persisted innings
+and deliveries, then selects only context relevant to the question. Gemini is
+instructed to use that context as its sole source and not to infer missing
+facts. Known unsupported statistics are answered as unavailable by backend
+logic; missing matches return 404 and Gemini failures return 503. The API
+response is `{ "answer": "..." }`.
+
+
+IMPORTANT SCOPE AND LIMITATIONS
+-------------------------------
+
+- Ball replay/broadcasting, the settled-prediction leaderboard, and Gemini
+  (`gemini-3.8-flash`) chat moderation, ball commentary, and match Q&A are
+  implemented.
+- Chat's five-per-user rolling ten-second rate limiter is process-local and
+  does not coordinate across backend instances. It reserves slots while
+  moderation and persistence are in flight, and releases them on failure.
+- Commentary is best effort: if Gemini fails, the record is FAILED and is not
+  automatically retried. Startup recovery also marks abandoned PENDING claims
+  FAILED. Gemini-backed commentary and Ask requests require the configured
+  `GEMINI_API_KEY` and can return without generated content when the provider
+  is unavailable; neither delays or mutates persisted cricket scoring.
+- The match-cycle winner/tie is logged, but the current Prisma schema has no
+  match-result field, so the result is not stored as a separate record.
+- Batter and bowler state are reconstructed from the ball history on each
+  delivery. This favors durable recovery over in-memory state, but replays
+  more history as an innings grows.
+- The loop waits one second after each delivery attempt finishes. The delivery
+  rate therefore depends on database response time; a database transaction
+  that itself takes more than three seconds cannot meet a three-second cadence.
+- Startup initializes the match only when it is absent. If a match exists but
+  its innings or teams are manually deleted or corrupted, startup reports an
+  error rather than silently resetting live data.
+
+TEST COMMANDS
+-------------
+
+From the backend directory:
+
+    npm test
+    npm run typecheck
+    npm run build
+    npx prisma validate
+
+The tests are deterministic unit/fake-transaction tests; they do not start the
+live simulation or mutate the configured demo database.
